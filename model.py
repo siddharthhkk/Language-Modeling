@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 import math
-from einops import einsum
+from einops import einsum, rearrange
 
 class Linear(nn.Module):
     def __init__(self, in_features, out_features, device=None, dtype=None):
@@ -55,13 +55,43 @@ class SwiGLU(nn.Module):
         self.w2 = Linear(d_ff, d_model, device, dtype)
 
     def forward(self, x):   #x(... d_model)
-        result = self.w2((silu(self.w1(x)) * self.w3(x)))
+        result = self.w2((silu(self.w1(x)) * self.w3(x))) #FFN
         return result
 
 
 class RotaryPositionalEmbedding(nn.Module):
     def __init__(self, theta, d_k, max_seq_len, device=None):
-        pass
+        super().__init__()
+        # For pair index k = 0, ..., d_k/2 - 1 and position i = 0, ..., max_seq_len - 1:
+        #   - Exponent: p_k = 2k / d_k
+        #   - Frequency/denominator: f_k = Θ^(2k/d_k) (equivalently Θ^(-2k/d_k) is the multiplier)
+        #   - Angle: θ_{i,k} = i / Θ^(2k/d_k) = i · Θ^(-2k/d_k)
+        # The two stored tables are (max_seq_len, d_k/2):
+        #   - C[i, k] = cos(θ_{i,k})
+        #   - S[i, k] = sin(θ_{i,k})
+        assert d_k % 2 == 0
+        positions = torch.arange(0, max_seq_len, device=device).unsqueeze(1)   #from (max_seq_len) to (max_seq_len, 1)
+        pairs = torch.arange(0, d_k // 2, device=device, dtype=torch.float32).unsqueeze(0)    #from (d_k//2) to (1, d_k//2)
+        denom_row = theta ** ((pairs * 2) / d_k)  # (1, d_k // 2)
+        # one row per token position i, one column per rotation pair k
+        angle_grid = positions / denom_row   # (max_seq_len, d_k//2)
+        cos_grid = torch.cos(angle_grid)
+        sin_grid = torch.sin(angle_grid)
+        self.register_buffer("cos", cos_grid, persistent=False)   # persistent=False means won't be saved alongside parameters
+        self.register_buffer("sin", sin_grid, persistent=False)
+        
+
+    def forward(self, x, token_positions):  #x(... sequence_length d_k) and token_positions(... sequence_length)
+        # x'_{2k} = x_{2k} · C[i,k] - x_{2k+1} · S[i,k]
+        # x'_{2k+1} = x_{2k} · S[i,k] + x_{2k+1} · C[i,k]
+        cos_pos = self.cos[token_positions]
+        sin_pos = self.sin[token_positions]
+        x_even = x[..., 0::2]  # (... seq, d_k//2) as just taking the even indices of last dim.
+        x_odd = x[..., 1::2]   # same just takes the odd indices of last dim d_k
+        out_even = x_even * cos_pos - x_odd * sin_pos
+        out_odd = x_even * sin_pos + x_odd * cos_pos
+        out = torch.stack([out_even, out_odd], dim=-1)  #stacks up even and odd out from (... seq d_k//2) to (... seq, d_k//2, 2)
+        return torch.reshape(out, x.shape)
 
 
 def softmax(x, dim):  
@@ -77,3 +107,44 @@ def scaled_dot_product_attention(Q, K, V, mask=None):
         attn = softmax(masked_attn, dim=-1) @ V
     else: attn = softmax(scores, dim=-1) @ V
     return attn
+
+
+class MultiHeadSelfAttention(nn.Module):
+    def __init__(self, d_model, num_heads, max_seq_len=None, theta=None, device=None, dtype=None):
+        super().__init__()
+        assert d_model % num_heads == 0 
+        self.d_model = d_model
+        self.num_heads = num_heads
+        self.d_head = d_model // num_heads # d_k == d_head == d_k
+        self.q_proj = Linear(d_model, d_model, device, dtype)
+        self.k_proj = Linear(d_model, d_model, device, dtype)
+        self.v_proj = Linear(d_model, d_model, device, dtype)
+        self.output_proj = Linear(d_model, d_model, device, dtype)
+        if max_seq_len is not None and theta is not None:
+            self.rope = RotaryPositionalEmbedding(theta, self.d_head, max_seq_len, device=device)
+        else: self.rope=None
+
+    def forward(self, x, token_positions=None): #x(... seq d_model), token_positions(... seq)
+        q = self.q_proj(x)
+        k = self.k_proj(x)
+        v = self.v_proj(x) # qkv now has (... seq d_model)
+        # now d_model -> (h d) and then rerrange it to h seq d so that we can pass correct (..., queries/keys/values, d_k) to self attention
+        q = rearrange(q, "... seq (h d) -> ... h seq d", h=self.num_heads) #d=self.d_head is not needed as its the remaining one so einops does it!
+        k = rearrange(k, "... seq (h d) -> ... h seq d", h=self.num_heads) #h*d= d_model
+        v = rearrange(v, "... seq (h d) -> ... h seq d", h=self.num_heads)
+
+        if self.rope is not None:
+            positions = torch.arange(x.shape[-2], device=x.device) if token_positions is None else token_positions
+            q = self.rope(q, positions)
+            k = self.rope(k, positions)
+
+        causal_mask = torch.tril(torch.ones((x.shape[-2], x.shape[-2]), dtype=torch.bool, device=x.device))
+        attn = scaled_dot_product_attention(q, k, v, mask=causal_mask) #(... h, seq, d)
+        merged = rearrange(attn, "... h seq d -> ... seq (h d)", h=self.num_heads)
+        output = self.output_proj(merged)
+        return output
+
+
+class TransformerBlock(nn.Module):
+    def __init__(self, d_model, num_heads, d_ff, max_seq_len=None, theta=None, device=None, dtype=None):
+        super().__init__()

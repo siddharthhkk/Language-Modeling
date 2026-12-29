@@ -12,11 +12,11 @@ from torch import Tensor
 from model import (
     Embedding,
     Linear,
-    # MultiHeadSelfAttention,
+    MultiHeadSelfAttention,
     RMSNorm,
     RotaryPositionalEmbedding,
     SwiGLU,
-    # TransformerBlock,
+    TransformerBlock,
     # TransformerLM,
     scaled_dot_product_attention,
     silu,
