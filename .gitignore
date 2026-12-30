@@ -2,3 +2,6 @@ __pycache__/
 .pytest_cache/
 *.pdf
 *.txt
+data/*.npy
+*.pt
+*.bin

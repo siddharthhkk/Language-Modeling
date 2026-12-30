@@ -1,8 +1,8 @@
-# Section 2: Tokenizer
+# CS336 Assignment 1 — Writeup
 
-Results below use the implementation in `tokenizer.py`, the training driver in `train_tokenizer.py`, and the trained artifacts in `data/`.
+## 2. Byte-Pair Encoding Tokenizer
 
-### Problem (unicode1): Understanding Unicode
+### (unicode1) Understanding Unicode
 
 **(a)** `chr(0)` returns the null character U+0000 (written `'\x00'` in Python), the Unicode NUL code point.
 
@@ -10,7 +10,7 @@ Results below use the implementation in `tokenizer.py`, the training driver in `
 
 **(c)** Python stores an embedded NUL as an ordinary one-character string and `print` hides it, but many C-based APIs, terminals, and text tools treat U+0000 as a string terminator or drop/mishandle it, so embedded NULs can truncate or corrupt text when passed outside Python.
 
-### Problem (unicode2): Unicode Encodings
+### (unicode2) Unicode Encodings
 
 **(a)** UTF-8 is ASCII-compatible and uses one byte per ASCII character (versus two bytes per UTF-16 code unit and four per UTF-32 code point), uses a compact variable-length 1–4 byte encoding for all Unicode, has no endianness/BOM ambiguity, and is the dominant encoding on the web; for example, `"hello"` is 5 bytes in UTF-8, 10 in UTF-16, and 20 in UTF-32. Training byte-level BPE on UTF-8 therefore avoids the bloat and many zero bytes of UTF-16/UTF-32 while still supporting all of Unicode without out-of-vocabulary tokens.
 
@@ -18,21 +18,21 @@ Results below use the implementation in `tokenizer.py`, the training driver in `
 
 **(c)** `b'\xc0\xaf'` decodes to no Unicode character(s): `0xC0` is an invalid UTF-8 lead byte (it would encode an overlong two-byte sequence), so UTF-8 decoding fails.
 
-### Problem (train_bpe_tinystories): BPE Training on TinyStories
+### (train_bpe_tinystories) BPE Training on TinyStories
 
-**(a)** With 6 worker processes, `train_bpe` trained the 10,000-entry vocabulary (256 byte tokens + 1 `<|endoftext|>` special token + 9,743 merges) in ~102 s. The longest tokens are 15 bytes long: `' accomplishment'`, `' disappointment'`, and `' responsibility'` (each includes its leading space);
+**(a)** With 6 worker processes, `train_bpe` trained the 10,000-entry vocabulary (256 byte tokens + 1 `<|endoftext|>` special token + 9,743 merges) in ~103 s; the run fit within the 16 GB RAM budget, though peak memory was not separately logged. The longest tokens are 15 bytes long: `' accomplishment'`, `' disappointment'`, and `' responsibility'` (each includes its leading space). This makes sense: TinyStories uses simple language, and BPE merges frequent whole words (with leading space) while rarely needing longer spans.
 
-**(b)** Pre-tokenization dominates: the parallel regex pre-tokenization/counting pass over the 2.23 GB corpus took ~99.6 s out of ~101.8 s (~98% of wall-clock time), while the incremental merge bookkeeping took only ~2 s. The hotspot is applying the GPT-2 regex and counting pre-tokens (`re.finditer` / `Match.group` over ~536 million pre-token occurrences), not the merge loop.
+**(b)** Pre-tokenization dominates: the parallel regex pre-tokenization/counting pass over the 2.23 GB corpus took ~99.6 s out of ~103.5 s (~96% of wall-clock time), while the incremental merge bookkeeping took only ~4 s. The hotspot is applying the GPT-2 regex and counting pre-tokens (`re.finditer` / `Match.group` over ~536 million pre-token occurrences), not the merge loop.
 
-### Problem (train_bpe_expts_owt): BPE Training on OpenWebText
+### (train_bpe_expts_owt) BPE Training on OpenWebText
 
-**(a)** With 6 worker processes, `train_bpe` trained the 32,000-entry vocabulary (256 byte tokens + 1 special token + 31,743 merges) in ~1214 s (20.2 min) over 6,601,890 unique pre-tokens.(the longest natural-language tokens are 19-byte words such as `' telecommunications'` and `' disproportionately'`).
+**(a)** With 6 worker processes, `train_bpe` trained the 32,000-entry vocabulary (256 byte tokens + 1 special token + 31,743 merges) in ~1,214 s (20.2 min) over 6,601,890 unique pre-tokens. The overall longest tokens are 64-byte mojibake/repeated-dash sequences (along with 48-byte em-dash tokens), reflecting byte-level merges on repeated punctuation and web artifacts; the longest natural-language word tokens are 19-byte words such as `' telecommunications'` and `' disproportionately'`. This makes sense: web text contains repeated punctuation/whitespace and encoding artifacts that BPE can merge into long runs, while real words top out around 19 bytes in this 32K vocabulary.
 
 **(b)** Both are byte-level BPE tokenizers with `<|endoftext|>`, but TinyStories (10K) is trained on ~2.2 GB of simple children's stories (59,933 unique pre-tokens, ~1.7 min) whereas OpenWebText (32K) is trained on ~12 GB of diverse web text (6.6M unique pre-tokens, ~20 min); OpenWebText's larger, web-oriented vocabulary covers formal words, names, code, and punctuation and better compresses web text, while TinyStories' smaller vocabulary is skewed toward simple narrative words and compresses TinyStories well.
 
-### Problem (tokenizer_experiments): Experiments with tokenizers
+### (tokenizer_experiments) Experiments with Tokenizers
 
-For these measurements I sampled 10 documents from each validation split (`TinyStoriesV2-GPT4-valid.txt` and `owt_valid.txt`, split on `<|endoftext|>`, random seed 0), and computed compression as total UTF-8 bytes of the sampled documents divided by the total number of token IDs produced.
+For these measurements I sampled 10 documents from each validation split (`TinyStoriesV2-GPT4-valid.txt` and `owt_valid.txt`, split on `<|endoftext|>`, random seed 0), and computed compression as total UTF-8 bytes of the sampled documents divided by the total number of token IDs produced. For TinyStories, the 1,861 token count is the sum of per-document `encode` counts (encoding the concatenated sample gives 1,860 tokens, leaving the 4.10 bytes/token ratio unchanged at two decimals).
 
 **(a)**
 
@@ -47,11 +47,13 @@ The TinyStories tokenizer achieves a compression ratio of **4.10 bytes/token** o
 
 **(c)** Measured single-process throughput on 1 MiB samples was about **1.52 MB/s** for the TinyStories tokenizer and **1.23 MB/s** for the OpenWebText tokenizer (roughly 1.2–1.5 × 10⁶ bytes/s; `encode_iterable` was similar at ~1.41 and ~1.14 MB/s). At ~1.2–1.5 MB/s, tokenizing the 825 GB Pile dataset (825 × 10⁹ bytes) single-threaded would take roughly 5.5–6.9 × 10⁵ s, or **~150–190 hours (~6–8 days)**.
 
-**(d)** `uint16` is appropriate because both vocabularies have fewer than 2¹⁶ = 65,536 entries (10,000 and 32,000 including the special token, so max token IDs are 9,999 and 31,999), meaning every token ID fits in an unsigned 16-bit integer; this uses 2 bytes per token (half the storage of `uint32`) while `uint8` (max 255) would be too small.
+**(d)** `uint16` is appropriate because both vocabularies have fewer than 2¹⁶ = 65,536 entries (10,000 and 32,000 including the special token, so max token IDs are 9,999 and 31,999), meaning every token ID fits in an unsigned 16-bit integer; this uses 2 bytes per token (half the storage of `uint32`) while `uint8` (max 255) would be too small. For this run we encoded the TinyStories train and valid splits into flat `uint16` arrays (`data/tinystories_train.npy`, 541,229,347 tokens / 1.1 GB; `data/tinystories_valid.npy`, 5,465,883 tokens / 11 MB), loaded with `mmap_mode="r"`; OWT arrays were deferred as a scope choice.
 
-# Section 3: Transformer Language Model Architecture
+---
 
-### Problem (transformer_accounting): Transformer LM resource accounting
+## 3. Transformer Language Model Architecture
+
+### (transformer_accounting) Transformer LM Resource Accounting
 
 Throughout this problem, FLOPs count only matrix multiplications (using `2 m n p` FLOPs for an `m × n` by `n × p` product) for a single sequence of `T = context_length` tokens (batch size 1). Elementwise operations, softmax, RMSNorm, RoPE, SiLU, residuals, and the embedding lookup are not matrix multiplies and are excluded.
 
@@ -92,13 +94,15 @@ As the model gets larger, the FFN and attention projections scale as `O(L d²)` 
 
 **(e)** Increasing GPT-2 XL's context length from 1,024 to 16,384 scales the `T × d`-dependent terms by 16× and the `T² × d` attention-score terms by 16² = 256×, raising total forward-pass FLOPs from about **3.52 × 10¹² to 1.34 × 10¹⁴ (~133.6 TFLOPs), an increase of about 38×**. Consequently the attention score and weighted-sum matmuls jump from 4.58% each to about **30.87% each** (61.7% combined), while the FFN falls from 57.53% to 24.24%, the Q/K/V/O projections from 28.62% to 12.06%, and the LM head from 4.68% to 1.97%.
 
-# Section 4: Training a Transformer LM
+---
 
-### Problem (learning_rate_tuning): Tuning the learning rate
+## 4. Training a Transformer LM
+
+### (learning_rate_tuning) Tuning the Learning Rate
 
 On the toy SGD example over 10 iterations, `lr = 1e1` decays smoothly and much faster than the default `lr = 1` (26.27 → 3.10 in one run), while `lr = 1e2` decays fastest: the first step overshoots and flips the weights while leaving the loss unchanged, after which the loss reaches essentially 0 within a few iterations. In contrast, `lr = 1e3` diverges, with the loss exploding from 26.27 to about 6.9 × 10¹⁹ after 10 iterations.
 
-### Problem (adamw_accounting): Resource accounting for training with AdamW
+### (adamw_accounting) Resource Accounting for Training with AdamW
 
 Throughout this problem all tensors are float32 (4 bytes each). Let `B = batch_size`, `T = context_length`, `V = vocab_size`, `L = num_layers`, `d = d_model`, `h = num_heads`, and, as specified, `d_ff = 8/3 · d`.
 
@@ -188,3 +192,46 @@ At 50% MFU on one H100 with a theoretical peak of 495 TFLOP/s, the effective thr
 `4.32 × 10²¹ / (2.475 × 10¹⁴) ≈ 1.75 × 10⁷ s ≈ 4,850 hours ≈ 202 days`
 
 on a single H100. (The common `6ND` approximation gives a similar ~4,630 hours; the difference comes from the quadratic attention-score FLOPs included in `F`.)
+
+---
+
+## Sections 5–7: Training, Decoding, and Experiments
+
+The training system is implemented in `train.py`: it loads tokenized data with `np.load(..., mmap_mode="r")`, samples batches via `get_batch`, runs the Transformer with `cross_entropy`, clips gradients, updates with `AdamW`, follows a cosine LR schedule, validates periodically, writes JSONL metrics, and saves/resumes checkpoints. `generate.py` implements decoding with temperature and top-p sampling, and `model.py` holds `cross_entropy`, `gradient_clipping`, and checkpoint helpers. One low-resource TinyStories baseline run was completed for this writeup; OWT encoding/training and the optional ablation/LR-sweep experiments were deferred as a time-boxed scope choice.
+
+### (experiment_log) Experiment Logging
+
+Logging infrastructure: `train.py` writes `logs/tinystories.jsonl` with a `config` record (model/optimizer hyperparameters and seed), `train` records every 10 steps (`step`, `wall_time`, `lr`, `train_loss`, cumulative `tokens`, `tokens_per_sec`, `peak_vram_mb`), and `eval` records every 250 steps (`val_loss`, `perplexity`, `wall_time`). The experiment log is:
+
+| Run | Purpose | Config / key hyperparameters | Final train loss | Final val loss | Wall-clock | Notes |
+|---|---|---|---:|---:|---:|---|
+| `tinystories_baseline` | Low-resource TinyStories baseline (40.96M tokens) | vocab 10,000; context 256; d_model 512; 4 layers; 16 heads; d_ff 1344; RoPE theta 10,000; effective batch 32 (micro 32, accum 1); 5,000 steps; lr 1e-3 → 1e-4 cosine, 200 warmup steps; AdamW betas (0.9, 0.95), eps 1e-8, weight decay 0.01; grad clip 1.0; seed 0 | 1.6893 | 1.6869 (ppl 5.40) | 1,981.8 s (33.0 min) | 22,696,448 params; ~20,680 tokens/s; peak VRAM 4,587 MB on RTX 4050 Laptop (6 GB); 40.96M tokens ≈ 7.6% of one TinyStories epoch; checkpoint `checkpoints/tinystories.pt` |
+
+Loss curve (train and validation loss vs. optimizer step and wall-clock time):
+
+![TinyStories training and validation loss curves](plots/loss_curves.png)
+
+Selected validation milestones from `logs/tinystories.jsonl`:
+
+| Step | Val loss | Perplexity | Wall-clock |
+|---:|---:|---:|---:|
+| 250 | 2.8763 | 17.75 | 1.7 min |
+| 1,000 | 2.1758 | 8.81 | 6.6 min |
+| 2,000 | 1.9447 | 6.99 | 13.2 min |
+| 3,000 | 1.8107 | 6.11 | 19.8 min |
+| 4,000 | 1.7249 | 5.61 | 26.4 min |
+| 5,000 | 1.6869 | 5.40 | 33.0 min |
+
+The run used the full 40.96M-token low-resource budget and reached a final validation loss of **1.6869** (below the handout's low-resource target of 2.00).
+
+### (generate) Generate Text
+
+Prompt: `"Once upon a time"`; decoder settings: temperature `0.8`, top-p `0.95`, maximum 256 new tokens (stopping at `<|endoftext|>` if sampled); checkpoint `checkpoints/tinystories.pt`. Generated sample (also saved in `samples/generated.txt`):
+
+> Once upon a time, there was a little boy named Tim. Tim loved to play with his toys and run around in the kitchen. One day, Tim found a big stove in the kitchen. He was very happy and wanted to show his mom.
+> Tim ran to his mom and said, "Mom, look! I found a big stove in the kitchen!" His mom looked at the stove and said, "That is a big stove, Tim. It will be safe soon."
+> But Tim did not know what an stove was. He asked his mom, "Mom, what is it?" His mom said, "It is not for cooking. It is for mom. We must wait until it is dark outside."
+> Tim was sad, but he had an idea. He went to the stove and got a big spoon. He poured the big spoon into the pot. Then, he closed the stove and left the stove. Tim was happy and not anxious anymore. He knew his mom was right.
+
+The output is a coherent, grammatical simple children's story with a character, setting, and resolved mini-plot, despite minor local errors ("an stove", "for mom"). Quality is affected by (i) decoding settings: higher temperature makes sampling noisier while lower temperature is more repetitive, and top-p 0.95 truncates the low-probability tail to preserve coherence; (ii) the training budget and model size (40.96M tokens, 22.7M parameters), which limit vocabulary/grammar mastery; and (iii) prompt choice/style matching the TinyStories training distribution.
+
