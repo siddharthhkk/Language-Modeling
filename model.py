@@ -178,6 +178,9 @@ class TransformerLM(nn.Module):
 
 def cross_entropy(inputs, targets):
     # Cross-entropy suffices for training, but when we evaluate the model, we also want to report perplexity.  perplexity = exp( 1/𝑚 i∑𝑚=ℓ𝑖). 
+    vocab_size = inputs.shape[-1]
+    inputs = inputs.reshape(-1, vocab_size)
+    targets = targets.reshape(-1)
     shifted = inputs - inputs.max(dim=-1, keepdim=True).values  #-> (B, V)
     #logsumexp(x)i ​= logj∑​exp(xij​)    buitin func is torch.logsumexp(inputs, dim=-1) does the shifted internally
     logsumexp_row = torch.log(torch.sum(torch.exp(shifted), dim=-1)).unsqueeze(1)  #-> (B,) and with unsqueeze to (B, 1)
@@ -200,3 +203,19 @@ def gradient_clipping(parameters, max_l2_norm):
     coeff = torch.clamp(max_l2_norm / (total_norm + eps), max=1.0)
     with torch.no_grad():
         for g in grads: g.mul_(coeff)    #mul_ scales every g in place with same clipping coeff (in-place so p.grad is updated)
+
+
+def save_checkpoint(model, optimizer, iteration, out):
+    checkpoint = {
+        "model": model.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "iteration": iteration,
+    }
+    torch.save(checkpoint, out)
+
+
+def load_checkpoint(src, model, optimizer):
+    checkpoint = torch.load(src)
+    model.load_state_dict(checkpoint["model"])
+    optimizer.load_state_dict(checkpoint["optimizer"])
+    return checkpoint["iteration"]
