@@ -1,9 +1,12 @@
 import os
+import sys
 import time
 import pickle
 from pathlib import Path
 
-# Adjust the import path to match where your train_bpe and Tokenizer live
+import numpy as np
+from numpy.lib.format import open_memmap
+
 from tokenizer import train_bpe, Tokenizer
 
 
@@ -24,10 +27,9 @@ def run_bpe_training(name: str, input_path: str | Path, vocab_size: int, special
     print(f"[{name}] Wall-clock time: {elapsed:.2f}s ({elapsed / 60:.2f} min)")
     print(f"[{name}] Sizes: (len(vocab)={len(vocab)}, len(merges)={len(merges)})")
 
-    # Ensure output directory exists and dump dictionary
     out_file = Path(output_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    
+
     artifact = {
         "vocab": vocab,
         "merges": merges,
@@ -40,12 +42,90 @@ def run_bpe_training(name: str, input_path: str | Path, vocab_size: int, special
     return vocab, merges
 
 
-if __name__ == "__main__":
-    # Reserve 1-2 cores if you want the OS to stay responsive, or use all available cores
-    num_procs = os.cpu_count()-6 or 1
+def load_tokenizer(artifact_path: str | Path) -> Tokenizer:
+    with open(artifact_path, "rb") as f:
+        artifact = pickle.load(f)
+    return Tokenizer(
+        artifact["vocab"],
+        artifact["merges"],
+        artifact.get("special_tokens"),
+    )
+
+
+def encode_dataset_to_npy(tokenizer: Tokenizer, input_path: str | Path, output_path: str | Path, batch_tokens: int = 1_000_000, copy_chunk_tokens: int = 10_000_000) -> int:
+    """Stream-encode a text file to token IDs and write them as a flat uint16 .npy file."""
+    input_path = Path(input_path)
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_bin = output_path.with_name(output_path.name + ".tmp.bin")
+
+    print(f"=== Encoding {input_path} -> {output_path} ===")
+    t0 = time.perf_counter()
+    total_tokens = 0
+    max_token_id = -1
+    buf: list[int] = []
+
+    with open(input_path, "r", encoding="utf-8") as src, open(tmp_bin, "wb") as dst:
+        for token_id in tokenizer.encode_iterable(src):
+            buf.append(token_id)
+            if len(buf) >= batch_tokens:
+                chunk = np.asarray(buf, dtype=np.uint16)
+                chunk.tofile(dst)
+                total_tokens += chunk.size
+                max_token_id = max(max_token_id, int(chunk.max()))
+                buf.clear()
+                if total_tokens % (batch_tokens * 10) == 0:
+                    elapsed = time.perf_counter() - t0
+                    print(f"  {total_tokens:,} tokens written ({elapsed:.1f}s)")
+
+        if buf:
+            chunk = np.asarray(buf, dtype=np.uint16)
+            chunk.tofile(dst)
+            total_tokens += chunk.size
+            max_token_id = max(max_token_id, int(chunk.max()))
+
+    assert tmp_bin.stat().st_size == total_tokens * 2
+    if max_token_id >= 65536:
+        raise ValueError(f"Token ID {max_token_id} does not fit in uint16")
+
+    raw = np.memmap(tmp_bin, dtype=np.uint16, mode="r")
+    npy = open_memmap(output_path, mode="w+", dtype=np.uint16, shape=(len(raw),))
+    for start in range(0, len(raw), copy_chunk_tokens):
+        npy[start : start + copy_chunk_tokens] = raw[start : start + copy_chunk_tokens]
+    npy.flush()
+    del npy
+    del raw
+    tmp_bin.unlink()
+
+    arr = np.load(output_path, mmap_mode="r")
+    assert arr.dtype == np.uint16 and len(arr) == total_tokens
+    elapsed = time.perf_counter() - t0
+    print(
+        f"Saved {output_path}: shape={arr.shape}, dtype={arr.dtype}, "
+        f"max_token_id={max_token_id}, elapsed={elapsed:.1f}s"
+    )
+    del arr
+    return total_tokens
+
+
+def encode_tinystories():
+    tokenizer = load_tokenizer("data/tinystories_vocab_merges.pkl")
+    encode_dataset_to_npy(
+        tokenizer,
+        "data/TinyStoriesV2-GPT4-train.txt",
+        "data/tinystories_train.npy",
+    )
+    encode_dataset_to_npy(
+        tokenizer,
+        "data/TinyStoriesV2-GPT4-valid.txt",
+        "data/tinystories_valid.npy",
+    )
+
+
+def train_bpe_artifacts():
+    num_procs = os.cpu_count() - 6 or 1
     specials = ["<|endoftext|>"]
 
-    # 1. TinyStories Run (10k vocab)
     ts_pkl = "data/tinystories_vocab_merges.pkl"
     run_bpe_training(
         name="TinyStories",
@@ -56,7 +136,6 @@ if __name__ == "__main__":
         num_processes=num_procs,
     )
 
-    # 2. OpenWebText (OWT) Run (32k vocab)
     owt_pkl = "data/owt_vocab_merges.pkl"
     run_bpe_training(
         name="OpenWebText",
@@ -66,6 +145,13 @@ if __name__ == "__main__":
         output_path=owt_pkl,
         num_processes=num_procs,
     )
+
+
+if __name__ == "__main__":
+    if "--bpe" in sys.argv:
+        train_bpe_artifacts()
+    else:
+        encode_tinystories()
 
 
 # === Starting BPE Training: TinyStories ===

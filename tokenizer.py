@@ -1,6 +1,7 @@
 import regex as re
 import os
 import heapq
+import pickle
 from collections import Counter
 from multiprocessing import Pool
 from typing import BinaryIO
@@ -9,6 +10,7 @@ PAT = r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s
 class Tokenizer:
     def __init__(self, vocab, merges, special_tokens=None):
         self.vocab = vocab
+        self.merges = merges
         self.bytes_to_ids = {tid: tok_bytes for tok_bytes, tid in vocab.items()}
         self.merge_rank = {pair: rank for rank, pair in enumerate(merges)}
 
