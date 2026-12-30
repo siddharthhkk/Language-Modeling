@@ -148,3 +148,55 @@ class MultiHeadSelfAttention(nn.Module):
 class TransformerBlock(nn.Module):
     def __init__(self, d_model, num_heads, d_ff, max_seq_len=None, theta=None, device=None, dtype=None):
         super().__init__()
+        self.attn = MultiHeadSelfAttention(d_model, num_heads, max_seq_len, theta, device, dtype)
+        self.ln1 = RMSNorm(d_model, device=device, dtype=dtype)
+        self.ffn = SwiGLU(d_model, d_ff, device, dtype)
+        self.ln2 = RMSNorm(d_model, device=device, dtype=dtype)
+
+    def forward(self, x):
+        y = x + self.attn(self.ln1(x))    # normalize the branch input, not the residual stream itself;
+        out = y + self.ffn(self.ln2(y))
+        return out
+
+
+class TransformerLM(nn.Module):
+    def __init__(self, vocab_size, context_length, d_model, num_layers, num_heads, d_ff, rope_theta, device, dtype):
+        super().__init__()
+        self.token_embeddings = Embedding(vocab_size, d_model, device=device, dtype=dtype)
+        self.layers = nn.ModuleList([TransformerBlock(d_model, num_heads, d_ff, max_seq_len=context_length, theta=rope_theta, device=device, dtype=dtype) for _ in range(num_layers)])
+        self.ln_final = RMSNorm(d_model, device=device, dtype=dtype)
+        self.lm_head = Linear(d_model, vocab_size, device=device, dtype=dtype)
+        
+    def forward(self, x):
+        x = self.token_embeddings(x)
+        for layer in self.layers:
+            x = layer(x)
+        x = self.ln_final(x)
+        raw_logits = self.lm_head(x)
+        return raw_logits
+
+
+def cross_entropy(inputs, targets):
+    # Cross-entropy suffices for training, but when we evaluate the model, we also want to report perplexity.  perplexity = exp( 1/𝑚 i∑𝑚=ℓ𝑖). 
+    shifted = inputs - inputs.max(dim=-1, keepdim=True).values  #-> (B, V)
+    #logsumexp(x)i ​= logj∑​exp(xij​)    buitin func is torch.logsumexp(inputs, dim=-1) does the shifted internally
+    logsumexp_row = torch.log(torch.sum(torch.exp(shifted), dim=-1)).unsqueeze(1)  #-> (B,) and with unsqueeze to (B, 1)
+    log_probs = shifted - logsumexp_row #-> (B, V)
+    rows = torch.arange(inputs.shape[0], device=log_probs.device)
+    selected = log_probs[rows, targets]  #->(B,) or you can do log_probs.gather(1, target.unsqueeze(1)).squeeze(1)
+    loss = -selected.mean()  #mean over the batches
+    return loss
+
+
+def gradient_clipping(parameters, max_l2_norm):
+    eps = 1e-6
+    grads = [p.grad for p in parameters if p.grad is not None]
+    if not grads: return
+    total_norm = 0    # total_norm = sqrt(Σ_g Σ g.element²)
+    for g in grads:
+        total_norm += torch.sum(g.detach().float() ** 2)
+    total_norm = torch.sqrt(total_norm)
+    # clamping at 1.0 makes the coefficient behave as min(1.0, max_l2_norm / total_norm): only shrink when needed, otherwise multiply by 1.
+    coeff = torch.clamp(max_l2_norm / (total_norm + eps), max=1.0)
+    with torch.no_grad():
+        for g in grads: g.mul_(coeff)    #mul_ scales every g in place with same clipping coeff (in-place so p.grad is updated)
